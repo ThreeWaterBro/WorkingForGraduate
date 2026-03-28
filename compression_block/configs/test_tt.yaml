@@ -1,0 +1,51 @@
+use_gpu: True
+expname_tag: "tt-compression-iid"
+device: 0
+early_stop:
+  patience: 10
+federate:
+  mode: standalone
+  client_num: 2
+  total_round_num: 20
+  save_to: "Qwen3_0.6B_gsm8k_tt_iid.ckpt"
+  save_client_model: True
+  share_local_model: True
+  online_aggr: False
+personalization:
+  local_param: []
+data:
+  root: data/
+  type: 'gsm8k@llm'
+  splitter: 'iid'
+llm:
+  tok_len: 1000
+  adapter:
+    use: True
+    args:
+      - adapter_package: adapterhub
+        adapter_method: bottleneck
+        mh_adapter: false
+        output_adapter: true
+        reduction_factor: 32
+        non_linearity: relu
+dataloader:
+  batch_size: 1
+model:
+  type: 'Qwen/Qwen3-0.6B@modelscope_llm'
+train:
+  local_update_steps: 5
+  optimizer:
+    lr: 0.0002
+  tt_grad:
+    use: true
+    encoder_path: "./experiments/tt_final_corrected/20260114_031059/final_tt_autoencoder.pth"
+    online_adapt: false
+    finetune_lr: 0.00001
+    finetune_steps: 10
+trainer:
+  type: llmtrainer
+eval:
+  freq: 100
+  metrics: ['acc']
+  count_flops: False
+  best_res_update_round_wise_key: val_acc

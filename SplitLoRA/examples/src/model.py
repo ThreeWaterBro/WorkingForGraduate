@@ -251,7 +251,18 @@ class GPT2Model(nn.Module):
             )
             position_ids = position_ids.unsqueeze(0).expand_as(input_ids)
         elif len_past is not None:
-            position_ids = (len_past).unsqueeze(1) #.long()
+            # len_past is 1D tensor [B_beams]; use first element for position_ids
+            # (all beams share the same len_past per batch item)
+            # BUG FIX: when batch_size=1 and len_past is 1D [1], indexing [0] gives scalar,
+            # torch.tensor(scalar) makes 0D tensor, and 0D.unsqueeze(1) raises error.
+            # Fix: use .clamp(min=1) to ensure at least 1D, then keep as tensor.
+            if len_past.dim() == 1:
+                len_past = len_past[0].clamp(min=1)  # scalar, keep as Python int
+            if not isinstance(len_past, torch.Tensor):
+                len_past = torch.tensor(len_past, dtype=torch.long, device=input_ids.device)
+            elif len_past.dim() == 0:
+                len_past = len_past.unsqueeze(0)   # 0D -> 1D
+            position_ids = len_past.unsqueeze(1)    # scalar -> [1]
 
         input_shape = input_ids.size()
         input_ids = input_ids.view(-1, input_ids.size(-1))
@@ -273,7 +284,10 @@ class GPT2Model(nn.Module):
             hidden_states, present = block(hidden_states, layer_past = layer_past, len_past=len_past)
             presents.append(present)
         hidden_states = self.ln_f(hidden_states)
-        output_shape = input_shape + (hidden_states.size(-1),)
+        # When len_past is provided (step>0), the batch dimension may come from broadcasting
+        # with past states. Use hidden_states's actual batch dim for the reshape.
+        _out_batch = hidden_states.size(0)
+        output_shape = (_out_batch,) + (hidden_states.size(1),) + (hidden_states.size(-1),)
         return hidden_states.view(*output_shape), presents
 
 

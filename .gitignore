@@ -1,10 +1,24 @@
 *.pth
 *.pt
+*.safetensors
+*.bin
+*.gguf
+*.onnx
 
-*__pycache__
+# Model checkpoints (DO NOT COMMIT)
+trained_models/
+SplitLoRA/examples/trained_models/
 
-# IDE
+# Experiment records & logs (DO NOT COMMIT)
+SplitLoRA/elastic_split/exp/
+SplitLoRA/examples/exp/
+
+# Personal notes & docs (not part of main codebase)
+Technical_Summary/
+
+# IDE settings (not part of main codebase)
 .cursor/
+.claude/
 .idea/
 .vscode/
 
@@ -14,6 +28,7 @@ Thumbs.db
 
 # Logs
 *.log
+logs/
 
 # Python
 __pycache__/
@@ -23,3 +38,25 @@ __pycache__/
 .venv
 env/
 venv/
+
+# Pretrained model files (download separately)
+pretrained_checkpoints/gpt2/
+pretrained_checkpoints/gpt2-medium-pytorch_model.bin
+pretrained_checkpoints/gpt2-pytorch_model.bin
+pretrained_checkpoints/gpt2-tokenizer/
+pretrained_checkpoints/*/pytorch_model.bin
+pretrained_checkpoints/*/config.json
+pretrained_checkpoints/*/*.safetensors
+pretrained_checkpoints/*/*.bin
+pretrained_checkpoints/*/tokenizer*
+pretrained_checkpoints/*/vocab*
+pretrained_checkpoints/*/*.json
+pretrained_checkpoints/*/*.md
+
+# Downloaded evaluation scripts (download separately)
+SplitLoRA/examples/eval/GenerationEval/
+SplitLoRA/examples/eval/e2e/
+
+# HuggingFace cache
+.cache/
+.huggingface/

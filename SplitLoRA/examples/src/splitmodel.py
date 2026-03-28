@@ -262,7 +262,20 @@ class GPT2Model_Client(nn.Module):
             )
             position_ids = position_ids.unsqueeze(0).expand_as(input_ids)
         elif len_past is not None:
-            position_ids = (len_past).unsqueeze(1) #.long()
+            # len_past can be int or 1D tensor; normalize to scalar int for position_ids
+            if isinstance(len_past, torch.Tensor):
+                _lp = len_past.detach()
+                if _lp.dim() == 1:
+                    _lp = _lp[0].item()
+                position_ids = _lp
+            else:
+                position_ids = int(len_past)
+            if isinstance(position_ids, int):
+                position_ids = torch.tensor(
+                    [[position_ids]], dtype=torch.long, device=input_ids.device
+                )
+            else:
+                position_ids = position_ids.unsqueeze(1)
 
         input_shape = input_ids.size()
     
@@ -332,26 +345,45 @@ class GPT2Model_Server(nn.Module):
             len_past: Length of past
             client_layer_count: Number of layers client processed (for Additional Forward)
         """
+        # Normalize len_past to int (can be int or 1D tensor from beam search)
+        _len_past_int = None
+        if len_past is not None:
+            if isinstance(len_past, torch.Tensor):
+                _len_past_int = len_past.item()
+            else:
+                _len_past_int = int(len_past)
+
         if past is None:
             past_length = 0
             past = [None] * len(self.h)
+        elif _len_past_int is not None:
+            past_length = past[0][0].size(-2)
         elif len_past is not None:
             past_length = past[0][0].size(-2)
 
-        # Additional Forward: If client sent fewer layers than cut_layer, 
+        # Additional Forward: If client sent fewer layers than cut_layer,
         # server must forward through layers from client_layer_count to cut_layer
-        start_layer = 0
-        
+        # Default: start from cut_layer (skip layers client already ran)
+        start_layer = self.cut_layer
+
         if client_layer_count is not None and client_layer_count < self.cut_layer:
-            # Perform Additional Forward for heterogeneous clients
+            # Heterogeneous client: perform Additional Forward for missing layers
             start_layer = client_layer_count
             for i in range(client_layer_count, self.cut_layer):
-                hidden_states, present = self.h[i](hidden_states, layer_past=past[i] if i < len(past) else None, len_past=len_past)
+                hidden_states, present = self.h[i](
+                    hidden_states,
+                    layer_past=past[i] if i < len(past) else None,
+                    len_past=_len_past_int
+                )
                 presents.append(present)
-        
+
         # Continue with remaining layers (server-side layers with LoRA)
         for i in range(start_layer, len(self.h)):
-            hidden_states, present = self.h[i](hidden_states, layer_past=past[i] if i < len(past) else None, len_past=len_past)
+            hidden_states, present = self.h[i](
+                hidden_states,
+                layer_past=past[i] if i < len(past) else None,
+                len_past=_len_past_int
+            )
             presents.append(present)
 
         hidden_states = self.ln_f(hidden_states)

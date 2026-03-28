@@ -103,7 +103,7 @@ class StalenessHandler:
         'linear': DecayFunctions.linear,
         'exponential': DecayFunctions.exponential,
         'polynomial': DecayFunctions.polynomial,
-        'hinge': DecayFunctions.gradient_similarity,
+        'hinge': DecayFunctions.hinge,
     }
 
     def __init__(
@@ -144,21 +144,28 @@ class StalenessHandler:
         self.update_buffer: List[ClientUpdate] = []
         self.buffer_size = 10
 
-    def compute_weight(self, update: ClientUpdate) -> float:
+    def compute_weight(self, update) -> float:
         """
         计算聚合权重
 
         Args:
-            update: 客户端更新
+            update: ClientUpdate 对象，或直接传入 int/float 类型的 staleness 值
 
         Returns:
             聚合权重值
 
         Example:
             >>> handler = StalenessHandler(max_staleness=5)
-            >>> weight = handler.compute_weight(update)
+            >>> weight = handler.compute_weight(update)   # ClientUpdate
+            >>> weight = handler.compute_weight(3)        # 直接传 staleness 整数
         """
-        tau = update.staleness
+        # 兼容两种调用方式
+        if isinstance(update, (int, float)):
+            tau = int(update)
+            grad_A = None
+        else:
+            tau = update.staleness
+            grad_A = getattr(update, 'grad_A', None)
 
         # 超过最大延迟直接丢弃
         if tau > self.max_staleness:
@@ -169,8 +176,8 @@ class StalenessHandler:
             staleness_weight = self._compute_staleness_weight(tau)
 
             # 计算梯度方向一致性（类似FedASMU）
-            if update.grad_A is not None:
-                grad_similarity = self._compute_gradient_similarity(update.grad_A)
+            if grad_A is not None:
+                grad_similarity = self._compute_gradient_similarity(grad_A)
             else:
                 grad_similarity = 1.0
 

@@ -37,10 +37,10 @@ class ModelAdapter:
     MODEL_CONFIGS = {
         'gpt2': {
             'model_class': 'GPT2LMHeadModel',
-            'layer_path': 'transformer.h',  # transformer layers
+            'layer_path': 'transformer.h',
             'attention_path': 'attn',
             'lora_target_modules': ['c_attn', 'c_proj'],
-            'split_points': [3, 6, 9],  # 推荐的模型分割点
+            'split_points': [3, 6, 9],
             'default_lora_rank': 8,
         },
         'llama': {
@@ -49,19 +49,19 @@ class ModelAdapter:
             'attention_path': 'self_attn',
             'lora_target_modules': ['q_proj', 'v_proj', 'k_proj', 'o_proj'],
             'split_points': [4, 8, 16, 24],
-            'default_lora_rank': 16,  # LLaMA需要更大的rank
+            'default_lora_rank': 16,
         },
         'qwen': {
             'model_class': 'Qwen2ForCausalLM',
-            'model_path': 'model.layers',
+            'layer_path': 'model.layers',
             'attention_path': 'self_attn',
-            'lora_target_modules': ['q_proj', 'v_proj', 'k_proj', 'o_proj'],
+            'lora_target_modules': ['q_proj', 'v_proj'],
             'split_points': [4, 8, 16, 24, 32],
-            'default_lora_rank': 16,
+            'default_lora_rank': 8,
         }
     }
 
-    # LoRA配置模板
+    # LoRA配置模板（与 MODEL_CONFIGS 保持独立）
     LORA_CONFIGS = {
         'gpt2': {
             'r': 8,
@@ -74,12 +74,12 @@ class ModelAdapter:
             'lora_alpha': 32,
             'target_modules': ['q_proj', 'v_proj'],
             'lora_dropout': 0.05,
-            'use_rslora': True,  # 使用Rank-Stabilized LoRA
+            'use_rslora': True,
         },
         'qwen': {
-            'r': 16,
+            'r': 8,
             'lora_alpha': 32,
-            'target_modules': ['q_proj', 'v_proj'],
+            'target_modules': ['q_proj', 'v_proj', 'k_proj', 'o_proj'],
             'lora_dropout': 0.05,
         }
     }
@@ -118,10 +118,9 @@ class ModelAdapter:
             return 'gpt2'
         elif 'llama' in model_name_lower:
             return 'llama'
-        elif 'qwen' in model_name_lower or 'qwen' in model_name_lower:
+        elif 'qwen' in model_name_lower:
             return 'qwen'
         else:
-            # 默认返回GPT-2类型
             return 'gpt2'
 
     def get_layers(self, model: nn.Module) -> nn.ModuleList:
@@ -166,11 +165,9 @@ class ModelAdapter:
         """
         layers = self.get_layers(model)
 
-        # 分割层
         client_layers = layers[:split_point]
         server_layers = layers[split_point:]
 
-        # 创建子模型（这里返回层列表，实际使用需要包装）
         return client_layers, server_layers
 
     def get_lora_config(self, custom_config: Optional[Dict] = None) -> Dict[str, Any]:

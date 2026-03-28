@@ -6,6 +6,7 @@ import os, sys
 import glob
 import random
 from collections import Counter, OrderedDict
+from typing import List, Tuple
 import numpy as np
 import torch
 import json
@@ -267,3 +268,123 @@ class FT_Dataset(Dataset):
                 completion = items['completion']
                 ft_samples.append([context, completion])
         return ft_samples
+
+
+class QwenFT_Dataset(Dataset):
+    """
+    Qwen 专用的 Fine-tuning Dataset。
+
+    与 FT_Dataset 的区别：
+    - FT_Dataset: 读取预 tokenize 的 GPT2 token ID（*.jsonl），直接用 ID 构建 tensor
+    - QwenFT_Dataset: 读取原始文本（*_formatted.jsonl），用 Qwen tokenizer 动态 tokenize
+
+    数据文件格式（*_formatted.jsonl）：
+        {"context": "name : The Vaults | Type : pub | ...", "completion": "The Vaults pub near ..."}
+        context 是 MR（meaning representation）原文，completion 是对应的目标文本。
+    """
+
+    def __init__(
+        self,
+        ft_file: str,
+        batch_size: int,
+        max_seq_length: int,
+        max_eval_length: int = 0,
+        tokenizer = None,
+        prefix_len: int = 0,
+        infix_len: int = 0,
+        prefix_cursor: int = 1000000,
+        infix_cursor: int = 2000000,
+        use_chat_template: bool = False,
+    ):
+        self.ft_file = ft_file
+        self.batch_size = batch_size
+        self.max_seq_length = max_seq_length
+        self.max_eval_length = max_eval_length
+        self.prefix_len = prefix_len
+        self.infix_len = infix_len
+        self.prefix_cursor = prefix_cursor
+        self.infix_cursor = infix_cursor
+        self.use_chat_template = use_chat_template
+        self.tokenizer = tokenizer
+
+        # 读取原始文本
+        self.samples = self._read_raw_file(ft_file)
+        self.num_examples = len(self.samples)
+        self.num_batches = (self.num_examples + batch_size - 1) // batch_size
+
+    def _read_raw_file(self, path: str) -> List:
+        """读取原始文本文件，返回 list of (context_str, completion_str)"""
+        samples = []
+        with open(path, 'r', encoding='utf-8') as f:
+            for line in f:
+                items = json.loads(line.strip())
+                ctx = items.get('context', items.get('input', ''))
+                comp = items.get('completion', items.get('output', ''))
+                samples.append((ctx, comp))
+        return samples
+
+    def __len__(self) -> int:
+        return self.num_batches * self.batch_size
+
+    def __getitem__(self, item: int) -> dict:
+        if item >= self.num_examples:
+            import random as _rand
+            item = _rand.randint(0, self.num_examples - 1)
+
+        ctx_text, comp_text = self.samples[item]
+        tokenizer = self.tokenizer
+
+        # Tokenize context 和 completion
+        ctx_tokens = tokenizer.encode(ctx_text, add_special_tokens=False)
+        comp_tokens = tokenizer.encode(comp_text, add_special_tokens=False)
+
+        # 构建 conditions = prefix + context + infix
+        pretokens = [self.prefix_cursor + i for i in range(self.prefix_len)]
+        intokens = [self.infix_cursor + i for i in range(self.infix_len)]
+        conditions = pretokens + ctx_tokens + intokens
+
+        # _input = conditions + completion，pad/truncate 到 max_seq_length
+        input_ids, input_len = padding_tokens(
+            conditions + comp_tokens, self.max_seq_length, tokenizer.pad_token_id or 0, 1
+        )
+
+        # _target: 只预测 completion 部分，context 为 -100（不计算 loss）
+        # pad_targets = prefix(-100) + context(-100) + infix(-100) + completion
+        # 注意：padding 位置也设为 -100，确保 tokenizer.pad_token_id 被正确忽略
+        pad_targets = [0] * self.prefix_len + ctx_tokens + [0] * self.infix_len + comp_tokens
+        target_ids, _ = padding_tokens(pad_targets[1:], self.max_seq_length, -100, 1)
+        # 将 padding 位置也替换为 -100（与 FT_Dataset 保持一致）
+        pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+        for i in range(len(target_ids)):
+            if target_ids[i] == pad_id:
+                target_ids[i] = -100
+
+        # mask: prefix(-100) + context(-100) + infix(-100) + completion(1) = 1
+        # 但我们直接用 target_ids 中的 -100 来标记即可
+        # 这里只返回 input 和 target，loss 计算时忽略 -100
+
+        # _query: 用于 generate 的输入（不含 completion），保留 prefix + context
+        query_ids, query_len = padding_tokens(
+            conditions,
+            self.max_seq_length,
+            tokenizer.pad_token_id or 0,
+            -1,
+            max_context_length=self.max_seq_length - self.max_eval_length,
+        )
+
+        output = {
+            'id': torch.tensor(item, dtype=torch.long),
+            'input': torch.tensor(input_ids, dtype=torch.long),
+            'target': torch.tensor(target_ids, dtype=torch.long),
+            'query': torch.tensor(query_ids, dtype=torch.long),
+            'query_len': torch.tensor(query_len, dtype=torch.long),
+            'mask': torch.zeros(self.max_seq_length, dtype=torch.float),  # 占位，collate_fn 会处理
+        }
+        return output
+
+    def get_raw_text(self, item: int) -> Tuple[str, str]:
+        """返回原始文本，用于 debug 或解码"""
+        if item >= self.num_examples:
+            import random as _rand
+            item = _rand.randint(0, self.num_examples - 1)
+        return self.samples[item]

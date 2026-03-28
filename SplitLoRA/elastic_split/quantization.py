@@ -105,22 +105,46 @@ def quantize_activations(
         return activations
 
     if bits == 8:
-        # 8bit量化
+        # 8bit量化 (使用int8存储)
         scale = activations.abs().max() / 127.0
         quantized = (activations / scale).round().to(torch.int8)
         return quantized, scale
+
     elif bits == 4:
-        # 4bit量化 (简化实现)
-        scale = activations.abs().max() / 7.0
-        quantized = (activations / scale).round().to(torch.int4)
-        return quantized, scale
+        # 4bit量化 - 使用uint8打包存储两个4bit值
+        # PyTorch没有int4类型，需要打包存储
+        # 4bit有符号数范围: [-8, 7]，所以除以8.0覆盖完整范围
+        scale = activations.abs().max() / 8.0
+        quantized_float = (activations / scale).round().clamp(-8, 7)
+
+        # 打包：将两个4bit值压入一个uint8
+        # 原始形状: [B, S, H] -> 展平后: [N]
+        original_shape = quantized_float.shape
+        flat = quantized_float.view(-1).to(torch.int8)
+
+        # 计算需要的大小（N + 1）// 2
+        n = flat.numel()
+        packed = torch.zeros((n + 1) // 2, dtype=torch.uint8, device=flat.device)
+
+        # 高效打包：使用向量化操作而非Python循环
+        # 偶数索引放低4位，奇数放高4位
+        if n >= 2:
+            even_vals = flat[0::2].to(torch.uint8) & 0x0F
+            odd_vals = flat[1::2].to(torch.uint8) & 0x0F
+            packed = (odd_vals << 4) | even_vals
+
+        # 恢复原始形状（展平hidden维度）
+        new_shape = list(original_shape[:-1]) + [original_shape[-1] // 2]
+        packed = packed.view(new_shape)
+
+        return packed, scale
     else:
         raise ValueError(f"Unsupported bits: {bits}. Supported: 4, 8")
 
 
 def dequantize_activations(
     quantized: torch.Tensor,
-    scale: torch.Tensor,
+    scale: Any,
     bits: int = 8
 ) -> torch.Tensor:
     """
@@ -138,62 +162,144 @@ def dequantize_activations(
         # 处理 (quantized, scale) 元组格式
         quantized, scale = quantized
 
-    return quantized.float() * scale
+    if bits == 4:
+        # 解包4bit量化数据
+        # quantized 形状: [B, S, H//2]，dtype: uint8
+        original_shape = quantized.shape
+        flat = quantized.view(-1)
+
+        # 高效解包：使用向量化操作
+        # 低4位是偶数索引，高4位是奇数索引
+        unpacked = torch.empty(flat.numel() * 2, dtype=torch.int8, device=flat.device)
+        unpacked[0::2] = (flat & 0x0F).to(torch.int8)  # 低4位
+        unpacked[1::2] = ((flat >> 4) & 0x0F).to(torch.int8)  # 高4位
+
+        # 恢复原始形状
+        unpacked = unpacked.view(list(original_shape[:-1]) + [original_shape[-1] * 2])
+
+        # 反量化
+        return unpacked.float() * scale
+    else:
+        # 8bit直接反量化
+        return quantized.float() * scale
 
 
 class ActivationQuantizer:
     """
     激活值量化器
 
-    提供批量量化/反量化功能，支持动态batch处理
+    提供批量量化/反量化功能，支持动态batch处理和分组量化
 
     Attributes:
-        bits: 量化位数
-        method: 量化方法
+        bits: 量化位数 (4或8)
+        group_size: 分组大小，用于分组量化
     """
 
-    def __init__(self, bits: int = 8, method: str = "dynamic"):
+    def __init__(self, bits: int = 8, group_size: int = 128):
         """
         初始化量化器
 
         Args:
             bits: 量化位数 (4或8)
-            method: 量化方法
+            group_size: 分组大小，用于分组量化
         """
+        assert bits in [4, 8], "仅支持4bit或8bit量化"
         self.bits = bits
-        self.method = method
+        self.group_size = group_size
+        self.qmin = -(2 ** (bits - 1))
+        self.qmax = 2 ** (bits - 1) - 1
 
     def quantize_batch(
         self,
         activations: torch.Tensor
     ) -> tuple:
         """
-        批量量化
+        批量量化激活值（分组量化实现）
 
         Args:
             activations: 激活值张量，形状为 [batch, seq_len, hidden_dim]
 
         Returns:
-            (量化张量, 缩放因子) 元组
+            (量化张量, 元数据字典) 元组
         """
-        return quantize_activations(activations, self.bits, self.method)
+        original_shape = activations.shape
+        device = activations.device
+
+        # 将最后两维展平以便分组量化
+        acts_flat = activations.view(-1, original_shape[-1])
+
+        # 按group_size分组
+        num_groups = (acts_flat.shape[0] + self.group_size - 1) // self.group_size
+
+        quantized_groups = []
+        scales = []
+
+        for g in range(num_groups):
+            start = g * self.group_size
+            end = min((g + 1) * self.group_size, acts_flat.shape[0])
+            group = acts_flat[start:end]
+
+            # 计算scale（对称量化，zero_point=0）
+            max_val = group.abs().max()
+            scale = max_val / self.qmax if max_val > 0 else 1.0
+
+            # 量化
+            quantized_group = torch.clamp(
+                torch.round(group / scale),
+                self.qmin, self.qmax
+            ).to(torch.int8)  # 即使是4bit也用int8存储
+
+            quantized_groups.append(quantized_group)
+            scales.append(scale)
+
+        # 拼接所有组
+        quantized = torch.cat(quantized_groups, dim=0)
+
+        # 恢复原始形状
+        quantized = quantized.view(original_shape)
+
+        meta = {
+            'scales': torch.tensor(scales, device=device),
+            'group_size': self.group_size,
+            'bits': self.bits,
+            'shape': original_shape,
+            'original_dtype': activations.dtype
+        }
+
+        return quantized, meta
 
     def dequantize_batch(
         self,
         quantized: torch.Tensor,
-        scale: torch.Tensor
+        meta: dict
     ) -> torch.Tensor:
         """
         批量反量化
 
         Args:
             quantized: 量化后的张量
-            scale: 缩放因子
+            meta: 元数据字典，包含scales、group_size等信息
 
         Returns:
             反量化后的张量
         """
-        return dequantize_activations(quantized, scale, self.bits)
+        shape = meta['shape']
+        scales = meta['scales']
+        group_size = meta['group_size']
+
+        # 展平
+        q_flat = quantized.view(-1, shape[-1])
+
+        # 按组反量化
+        dequantized_groups = []
+        for g, scale in enumerate(scales):
+            start = g * group_size
+            end = min((g + 1) * group_size, q_flat.shape[0])
+            group = q_flat[start:end].float() * scale
+            dequantized_groups.append(group)
+
+        dequantized = torch.cat(dequantized_groups, dim=0)
+        return dequantized.view(shape).to(meta['original_dtype'])
 
 
 class DynamicBatchProcessor:

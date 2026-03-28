@@ -38,6 +38,42 @@ class DeviceClassifier:
         'active_min_compute_score': 0.3,   # 计算分>=0.3可考虑Active
     }
 
+    # 典型设备档位预设
+    # Frozen 档: 移动端/嵌入式设备
+    # Active 档: 三档 GPU（低/中/高显存）
+    DEVICE_PROFILES: Dict[str, Dict[str, Any]] = {
+        # ---------- Frozen 档 ----------
+        'mobile_cpu': {
+            'gpu_memory_gb': 0.0, 'compute_score': 0.10,
+            'is_cuda': False, 'device_name': 'Mobile CPU (ARM/x86 low-end)',
+        },
+        'small_gpu_4g': {
+            'gpu_memory_gb': 4.0, 'compute_score': 0.35,
+            'is_cuda': True,  'device_name': 'Small GPU 4 GB (e.g. GTX 1050)',
+        },
+        # ---------- Active 档 ----------
+        'gpu_6g': {
+            'gpu_memory_gb': 6.0,  'compute_score': 0.50,
+            'is_cuda': True,  'device_name': 'Mid GPU 6 GB (e.g. RTX 3060)',
+        },
+        'gpu_8g': {
+            'gpu_memory_gb': 8.0,  'compute_score': 0.60,
+            'is_cuda': True,  'device_name': 'Mid GPU 8 GB (e.g. RTX 3070)',
+        },
+        'gpu_16g': {
+            'gpu_memory_gb': 16.0, 'compute_score': 0.80,
+            'is_cuda': True,  'device_name': 'High GPU 16 GB (e.g. RTX 4080)',
+        },
+        'a100_40g': {
+            'gpu_memory_gb': 40.0, 'compute_score': 0.95,
+            'is_cuda': True,  'device_name': 'A100 40 GB (Data Center)',
+        },
+        'a100_80g': {
+            'gpu_memory_gb': 80.0, 'compute_score': 1.00,
+            'is_cuda': True,  'device_name': 'A100 80 GB (Data Center)',
+        },
+    }
+
     def __init__(self, thresholds: Optional[Dict[str, float]] = None):
         """
         初始化设备分级器
@@ -48,9 +84,20 @@ class DeviceClassifier:
         if thresholds is not None:
             self.THRESHOLDS.update(thresholds)
 
+    def _decide_mode(self, capacity: Dict[str, Any]) -> str:
+        """根据容量字典应用阈值决策逻辑，返回 'FROZEN' 或 'ACTIVE'"""
+        if capacity['gpu_memory_gb'] < self.THRESHOLDS['frozen_max_memory_gb']:
+            return 'FROZEN'
+        if capacity['compute_score'] < self.THRESHOLDS['frozen_max_compute_score']:
+            return 'FROZEN'
+        if (capacity['gpu_memory_gb'] >= self.THRESHOLDS['active_min_memory_gb'] and
+                capacity['compute_score'] >= self.THRESHOLDS['active_min_compute_score']):
+            return 'ACTIVE'
+        return 'FROZEN'  # 默认保守选择
+
     def classify_device(self, device: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
         """
-        设备分级主函数
+        设备分级主函数（基于真实硬件测量）
 
         Args:
             device: 设备标识，如"cuda:0"或"cpu"
@@ -66,21 +113,41 @@ class DeviceClassifier:
             >>> print(device_type)  # "FROZEN" or "ACTIVE"
         """
         capacity = self._measure_device_capacity(device)
+        return self._decide_mode(capacity), capacity
 
-        # 决策逻辑
-        if capacity['gpu_memory_gb'] < self.THRESHOLDS['frozen_max_memory_gb']:
-            return 'FROZEN', capacity
+    def classify_from_profile(self, profile_name: str) -> Tuple[str, Dict[str, Any]]:
+        """
+        基于预设设备档位进行分类（不依赖真实硬件）
 
-        if capacity['compute_score'] < self.THRESHOLDS['frozen_max_compute_score']:
-            return 'FROZEN', capacity
+        适用于单机模拟异构联邦学习实验：用档位名称代替实际 GPU 测量，
+        DeviceClassifier 仍使用相同的阈值决策逻辑。
 
-        # 边界情况：同时满足Frozen和Active条件
-        if (capacity['gpu_memory_gb'] >= self.THRESHOLDS['active_min_memory_gb'] and
-            capacity['compute_score'] >= self.THRESHOLDS['active_min_compute_score']):
-            return 'ACTIVE', capacity
+        Args:
+            profile_name: 档位名称，参见 DEVICE_PROFILES。
+                可选值: 'mobile_cpu', 'small_gpu_4g',
+                        'gpu_6g', 'gpu_8g', 'gpu_16g'
 
-        # 默认保守选择
-        return 'FROZEN', capacity
+        Returns:
+            Tuple[str, Dict]: (设备类型, 模拟设备容量信息)
+
+        Raises:
+            ValueError: 如果 profile_name 不存在
+
+        Example:
+            >>> classifier = DeviceClassifier()
+            >>> mode, cap = classifier.classify_from_profile('mobile_cpu')
+            >>> print(mode)   # 'FROZEN'
+            >>> mode, cap = classifier.classify_from_profile('gpu_8g')
+            >>> print(mode)   # 'ACTIVE'
+        """
+        if profile_name not in self.DEVICE_PROFILES:
+            available = list(self.DEVICE_PROFILES.keys())
+            raise ValueError(
+                f"Unknown device profile '{profile_name}'. "
+                f"Available profiles: {available}"
+            )
+        capacity = self.DEVICE_PROFILES[profile_name].copy()
+        return self._decide_mode(capacity), capacity
 
     def _measure_device_capacity(self, device: Optional[str] = None) -> Dict[str, Any]:
         """

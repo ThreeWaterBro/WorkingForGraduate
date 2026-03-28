@@ -1,0 +1,27 @@
+# SSH 配置示例 - 用于通过本地VPN代理访问远程服务
+#
+# 使用方法：
+# 1. 将此文件内容添加到 ~/.ssh/config 文件中
+# 2. 根据你的实际情况修改 Host 名称、Hostname、User 等参数
+# 3. RemoteForward 7890 127.0.0.1:7890 将远程7890端口转发到本地7890端口
+#
+# 使用方法：
+# ssh <host-name>  # 连接时会自动启用端口转发
+
+# 示例主机配置（请根据实际情况修改）
+Host my-server
+    HostName 202.204.62.144
+    User liuweicai
+    Port 22
+    
+    # 关键配置：将远程服务器的 7890 端口转发到本地的 7890 端口
+    # 这样在远程服务器上访问 127.0.0.1:7890 就会通过本地 VPN 代理
+    RemoteForward 7890 127.0.0.1:7890
+    
+    # 保持连接活跃，防止 SSH 断开
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
+    
+    # 其他可选设置
+    # IdentityFile ~/.ssh/id_rsa
+    # ForwardAgent yes

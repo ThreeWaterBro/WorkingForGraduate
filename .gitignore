@@ -60,3 +60,7 @@ SplitLoRA/examples/eval/e2e/
 # HuggingFace cache
 .cache/
 .huggingface/
+
+# Tokenizer files (download separately via huggingface-cli or download script)
+SplitLoRA/examples/pretrained_checkpoints/gpt2-tokenizer/
+SplitLoRA/examples/pretrained_checkpoints/*/tokenizer*
